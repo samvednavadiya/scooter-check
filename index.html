@@ -92,6 +92,7 @@ input::placeholder { color: var(--muted); opacity: .7; }
 #msg { font-size: 15px; }
 #msg .note { background: var(--soon-bg); color: var(--soon); border-radius: 8px; padding: 10px 12px; }
 #msg .err { background: var(--due-bg); color: var(--due); border-radius: 8px; padding: 10px 12px; }
+.srcrow { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .fields { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 
 .list { list-style: none; margin: 0; padding: 0; }
@@ -194,13 +195,10 @@ footer { font-size: 12.5px; color: var(--muted); display: flex; flex-direction: 
   </section>
 
   <section class="panel" id="setup" hidden>
-    <h2>Data source</h2>
-    <p class="hint" style="margin-top:0">Paste the data link and the key from the Google Sheet (menu Scooter km, Show link and key). You only do this once on each phone.</p>
-    <div class="fields">
-      <div><label class="lab" for="cfgUrl">Data link</label><input id="cfgUrl" class="small" type="text" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off" spellcheck="false"></div>
-      <div><label class="lab" for="cfgKey">Key</label><input id="cfgKey" class="small" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      <div class="row"><button class="btn" type="button" id="cfgSave">Save and load</button><button class="btn ghost" type="button" id="cfgClear">Remove</button></div>
-    </div>
+    <h2>Data sources</h2>
+    <p class="hint" style="margin-top:0">One source per city. Paste the data link and the key from that city's Google Sheet (menu Scooter km, Show link and key). You only do this once on each phone.</p>
+    <div class="fields" id="srcList"></div>
+    <div class="row" style="margin-top:12px"><button class="btn" type="button" id="cfgSave">Save and load</button><button class="btn ghost" type="button" id="cfgAdd">Add a city</button></div>
   </section>
 
   <div id="msg" role="status" aria-live="polite"></div>
@@ -10325,7 +10323,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 <script>
 "use strict";
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-const DATA = { limit: 200, short: 3, asOf: "", scooters: [], byUuid: new Map(), byVid: new Map(), periods: new Map(), source: "none", savedAt: "" };
+const DATA = { cities: [], scooters: [], byUuid: new Map(), byVid: new Map(), periods: new Map() };
 const CFG_KEY = "scooterLookupCfg", CACHE_KEY = "scooterLookupCache";
 
 //#LOGIC-START
@@ -10345,21 +10343,33 @@ function humanType(t) {
   return t.split(", ").map(function (p) { p = p.replace(/_/g, " "); return p.charAt(0).toUpperCase() + p.slice(1); }).join(", ");
 }
 // Quality of the last repair, judged by how far the scooter rode before coming back.
-function flagOf(km) {
+function flagOf(km, s) {
   km = Math.round(Number(km) * 100) / 100; // judge by the value that is shown
-  if (km < DATA.short) return "short";
-  if (km < DATA.limit) return "under";
+  if (km < s.short) return "short";
+  if (km < s.limit) return "under";
   return "good";
 }
-function flagText(f) {
-  return f === "short" ? "Short deployment" : f === "under" ? "Under " + fmtKm(DATA.limit) + " km" : fmtKm(DATA.limit) + " km or more";
+function flagText(f, s) {
+  return f === "short" ? "Short deployment" : f === "under" ? "Under " + fmtKm(s.limit) + " km" : fmtKm(s.limit) + " km or more";
 }
 
-function setData(model) {
-  DATA.limit = model.limit; DATA.short = model.short; DATA.asOf = model.asOf; DATA.source = model.source;
-  DATA.scooters = model.scooters; DATA.periods = model.periods;
-  DATA.byUuid = new Map(); DATA.byVid = new Map();
-  model.scooters.forEach(function (s) { DATA.byUuid.set(s.uuid.toLowerCase(), s); DATA.byVid.set(String(s.vid), s); });
+// models: one per city. Every scooter carries its city and that city's limits.
+function setData(models) {
+  DATA.cities = models.map(function (m) { return { name: m.name, limit: m.limit, short: m.short, asOf: m.asOf, source: m.source, savedAt: m.savedAt || "" }; });
+  DATA.scooters = []; DATA.periods = new Map(); DATA.byUuid = new Map(); DATA.byVid = new Map();
+  models.forEach(function (m) {
+    m.scooters.forEach(function (s) {
+      s.city = m.name; s.limit = m.limit; s.short = m.short; s.pkey = m.name + "|" + s.vid;
+      DATA.scooters.push(s);
+      const u = s.uuid.toLowerCase();
+      if (!DATA.byUuid.has(u)) { DATA.byUuid.set(u, []); }
+      DATA.byUuid.get(u).push(s);
+      const v = String(s.vid);
+      if (!DATA.byVid.has(v)) { DATA.byVid.set(v, []); }
+      DATA.byVid.get(v).push(s);
+    });
+    m.periods.forEach(function (list, vid) { DATA.periods.set(m.name + "|" + vid, list); });
+  });
 }
 
 function modelFromSnapshot(snap) {
@@ -10375,7 +10385,7 @@ function modelFromSnapshot(snap) {
       return { n: r[0], from: r[1], to: r[2], km: r[3], rides: r[4], by: r[5] >= 0 ? types[r[5]] : "", partial: !!r[6] };
     }));
   });
-  return { limit: snap.limit, short: snap.short != null ? snap.short : 3, asOf: snap.asOf, source: "live", scooters: scooters, periods: periods };
+  return { limit: snap.limit, short: snap.short != null ? snap.short : 3, asOf: snap.asOf, source: "live", scooters: scooters, periods: periods, name: "" };
 }
 
 // Finds scooters in typed text or in what a scanner read (a UUID, a vehicle ID, or a longer text with one inside).
@@ -10383,7 +10393,7 @@ function resolveQuery(text) {
   const t = String(text == null ? "" : text).trim();
   const found = new Map();
   if (!t) { return { matches: [], suggestions: [] }; }
-  function add(s) { if (s) { found.set(s.vid, s); } }
+  function add(list) { (list || []).forEach(function (s) { found.set(s.pkey, s); }); }
   add(DATA.byUuid.get(t.toLowerCase()));
   const re1 = /(\d{3})\D?(\d{3})/g; let m;
   while ((m = re1.exec(t)) !== null) { add(DATA.byUuid.get(m[1] + "-" + m[2])); }
@@ -10403,8 +10413,8 @@ function resolveQuery(text) {
 
 /* ------------------------------------------------------------ page */
 const $ = function (id) { return document.getElementById(id); };
-let currentVid = null;
-let cfg = null;
+let currentKey = null;
+let cfg = { sources: [] };
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -10430,35 +10440,39 @@ function renderRecents() {
   });
 }
 
+function cityLabel(c) { return c.source === "live" ? "live" : "saved copy" + (c.savedAt ? " from " + fmtDateTime(c.savedAt) : ""); }
 function renderFresh(extra) {
   const f = $("fresh"); f.textContent = "";
-  if (DATA.scooters.length) {
-    const label = DATA.source === "live" ? "live from the Google Sheet" : "saved copy" + (DATA.savedAt ? " from " + fmtDateTime(DATA.savedAt) : "");
-    f.appendChild(el("span", null, "Rides counted up to " + fmtDateTime(DATA.asOf) + " · " + label));
+  if (DATA.cities.length === 1) {
+    const c = DATA.cities[0];
+    f.appendChild(el("span", null, "Rides counted up to " + fmtDateTime(c.asOf) + " \u00B7 " + (c.source === "live" ? "live from the Google Sheet" : cityLabel(c))));
+  } else {
+    DATA.cities.forEach(function (c) { f.appendChild(el("span", null, c.name + ": rides up to " + fmtDateTime(c.asOf) + " \u00B7 " + cityLabel(c))); });
   }
   if (extra) { f.appendChild(el("span", null, extra)); }
 }
 
 function renderFoot() {
   const f = $("foot"); f.textContent = "";
-  if (DATA.scooters.length) {
-    f.appendChild(el("span", null, "Under " + fmtKm(DATA.short) + " km since the last service: Short deployment. Under " + fmtKm(DATA.limit) + " km: came back early. " + fmtKm(DATA.limit) + " km or more: the repair held up well. Both values are set on the Summary tab of the sheet. Kilometers come from completed rides; services come from the mechanics' issue list."));
-  }
+  DATA.cities.forEach(function (c) {
+    f.appendChild(el("span", null, (DATA.cities.length > 1 ? c.name + ": " : "") + "under " + fmtKm(c.short) + " km since the last service is a short deployment, under " + fmtKm(c.limit) + " km came back early, " + fmtKm(c.limit) + " km or more means the repair held up well. Values are set on the Summary tab of the sheet."));
+  });
+  if (DATA.cities.length) { f.appendChild(el("span", null, "Kilometers come from completed rides; services come from the mechanics' issue list.")); }
   f.appendChild(el("span", null, "QR codes are read on every phone. Barcodes are read by Chrome on Android."));
 }
 
 function showScooter(s, keepPlace) {
-  currentVid = s.vid;
+  currentKey = s.pkey;
   setMsg(null, "");
   pushRecent(s.uuid); renderRecents();
-  const fl = flagOf(s.kmSince);
+  const fl = flagOf(s.kmSince, s);
   const root = $("result"); root.textContent = ""; root.hidden = false;
   const tag = el("div", "stack");
   // 1. Main card, colored by the flag
   const hero = el("article", "hero " + fl);
   const top = el("div", "hero-top");
-  top.appendChild(el("span", "hero-flag", flagText(fl)));
-  top.appendChild(el("span", "hero-vid", "vehicle " + s.vid));
+  top.appendChild(el("span", "hero-flag", flagText(fl, s)));
+  top.appendChild(el("span", "hero-vid", (DATA.cities.length > 1 ? s.city + " \u00B7 " : "") + "vehicle " + s.vid));
   hero.appendChild(top);
   hero.appendChild(el("div", "hero-uuid", s.uuid));
   const big = el("div", "big"); big.appendChild(el("span", "n", fmtKm1(s.kmSince))); big.appendChild(el("span", "u", "km since last service"));
@@ -10488,15 +10502,15 @@ function showScooter(s, keepPlace) {
   }
 
   // 3. One card per earlier service, colored by how far the scooter rode before coming back
-  const per = DATA.periods.get(String(s.vid)) || [];
+  const per = DATA.periods.get(s.pkey) || [];
   if (per.length) {
     tag.appendChild(el("h2", "sec", "Km ridden before each service (" + per.length + ")"));
     per.slice().reverse().forEach(function (p) {
-      const pf = flagOf(p.km);
+      const pf = flagOf(p.km, s);
       const c = el("article", "pcard " + pf);
       const head = el("div", "pc-head");
       head.appendChild(el("span", "pc-when", "Service " + fmtDate(p.to)));
-      head.appendChild(el("span", "pill " + pf, flagText(pf)));
+      head.appendChild(el("span", "pill " + pf, flagText(pf, s)));
       c.appendChild(head);
       const km = el("div", "pc-km"); km.appendChild(el("span", "n", fmtKm1(p.km) + (p.partial ? "*" : ""))); km.appendChild(el("span", "u", "km"));
       c.appendChild(km);
@@ -10516,8 +10530,8 @@ function showChoices(list, intro) {
   const ul = el("ul", "list");
   list.forEach(function (s) {
     const li = el("li"); const b = el("button"); b.type = "button";
-    b.appendChild(el("span", "id", s.uuid)); b.appendChild(el("span", "km", "vehicle " + s.vid));
-    const fl = flagOf(s.kmSince); b.appendChild(el("span", "pill " + fl, flagText(fl)));
+    b.appendChild(el("span", "id", s.uuid)); b.appendChild(el("span", "km", (DATA.cities.length > 1 ? s.city + " \u00B7 " : "") + "vehicle " + s.vid));
+    const fl = flagOf(s.kmSince, s); b.appendChild(el("span", "pill " + fl, flagText(fl, s)));
     b.addEventListener("click", function () { $("q").value = s.uuid; showScooter(s); });
     li.appendChild(b); ul.appendChild(li);
   });
@@ -10658,15 +10672,25 @@ $("photo").addEventListener("change", async function (ev) {
   } catch (e) { setMsg("err", "The photo could not be read. Type the UUID instead."); }
 });
 
-/* ------------------------------------------------------------ data from the Google Sheet link */
-function readCfg() { try { return JSON.parse(fetchStore(CFG_KEY) || "null"); } catch (e) { return null; } }
+/* ------------------------------------------------------------ data from the Google Sheet links */
+function readCfg() {
+  let c = null;
+  try { c = JSON.parse(fetchStore(CFG_KEY) || "null"); } catch (e) { c = null; }
+  if (c && Array.isArray(c.sources)) { return c; }
+  if (c && c.u && c.k) { return { sources: [{ n: "Wolfsburg", u: c.u, k: c.k }] }; }   // phone set up before there were several cities
+  return { sources: [] };
+}
+function saveCfg() { store(CFG_KEY, JSON.stringify(cfg)); }
 function takeCfgFromAddress() {
   const h = location.hash.replace(/^#/, "");
   if (!h) { return; }
   const p = new URLSearchParams(h), u = p.get("u"), k = p.get("k");
   if (u && k) {
-    cfg = { u: u, k: k };
-    store(CFG_KEY, JSON.stringify(cfg));
+    let n = (p.get("n") || "").trim();
+    const same = cfg.sources.filter(function (s) { return s.u === u || (n && s.n === n); })[0];
+    if (!n) { n = same ? same.n : (cfg.sources.length ? "City " + (cfg.sources.length + 1) : "Wolfsburg"); }
+    if (same) { same.n = n; same.u = u; same.k = k; } else { cfg.sources.push({ n: n, u: u, k: k }); }
+    saveCfg();
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* keep the address */ }
   }
 }
@@ -10675,60 +10699,143 @@ function validLink(u) { return /^https:\/\/script\.google(usercontent)?\.com\//.
 let loading = false;
 function setBusy(on) { const b = $("refreshBtn"); b.setAttribute("aria-busy", on ? "true" : "false"); b.querySelector("span").textContent = on ? "Updating" : "Update"; }
 $("refreshBtn").addEventListener("click", function () { loadData(false); });
+const WHY = {
+  link: "The data link must start with https://script.google.com/.",
+  forbidden: "The key is not accepted. Check it in the sheet (menu Scooter km, Show link and key).",
+  html: "The link did not return data. In Apps Script, deploy the web app with access set to Anyone, then paste the new link.",
+  format: "The sheet returned data this page cannot read. Update the script in the sheet.",
+  AbortError: "The sheet took too long to answer.",
+  TypeError: "No connection to the sheet right now."
+};
+function readCache() {
+  try {
+    const c = JSON.parse(fetchStore(CACHE_KEY) || "null");
+    if (c && Array.isArray(c.items)) { return c.items; }
+    if (c && c.json) { return [{ n: cfg.sources.length ? cfg.sources[0].n : "Wolfsburg", json: c.json, savedAt: c.savedAt || "" }]; }
+  } catch (e) { /* ignore a damaged copy */ }
+  return [];
+}
+async function fetchSource(src, cachedJson) {
+  if (!validLink(src.u)) { throw { code: "link" }; }
+  const base = src.u + (src.u.indexOf("?") >= 0 ? "&" : "?") + "key=" + encodeURIComponent(src.k);
+  // Ask a small question first: if nothing changed since the saved copy, keep it and skip the big download.
+  if (cachedJson && cachedJson.v) {
+    try {
+      const pr = await fetch(base + "&ping=1", { cache: "no-store" });
+      const pj = JSON.parse(await pr.text());
+      if (pj && pj.v && pj.v === cachedJson.v && pj.limit === cachedJson.limit && pj.short === cachedJson.short) { return cachedJson; }
+    } catch (e) { /* fall through to the full download, which reports the real problem */ }
+  }
+  const url = base;
+  const ctl = new AbortController(); const to = setTimeout(function () { ctl.abort(); }, 30000);
+  let res;
+  try { res = await fetch(url, { cache: "no-store", signal: ctl.signal }); } finally { clearTimeout(to); }
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch (e) { throw { code: "html" }; }
+  if (json.error === "forbidden") { throw { code: "forbidden" }; }
+  if (json.error) { throw { code: "server", message: json.message }; }
+  modelFromSnapshot(json);   // throws "format" when this page cannot read it
+  return json;
+}
+function buildModels(items, liveNames) {
+  const models = [];
+  cfg.sources.forEach(function (src) {
+    const it = items.filter(function (x) { return x.n === src.n; })[0];
+    if (!it) { return; }
+    const m = modelFromSnapshot(it.json);
+    m.name = src.n; m.source = liveNames[src.n] ? "live" : "saved"; m.savedAt = liveNames[src.n] ? "" : (it.savedAt || "");
+    models.push(m);
+  });
+  return models;
+}
 async function loadData(auto) {
   if (loading) { return; }
-  if (!cfg) { $("setup").hidden = false; renderFresh(); setMsg("note", "Enter the data link and key to load the scooters."); return; }
+  if (!cfg.sources.length) { renderSetup(); $("setup").hidden = false; renderFresh(); setMsg("note", "Enter the data link and key to load the scooters."); return; }
   loading = true; setBusy(true);
   if (!auto) { renderFresh("Updating..."); }
   try {
-    if (!validLink(cfg.u)) { throw { code: "link" }; }
-    const url = cfg.u + (cfg.u.indexOf("?") >= 0 ? "&" : "?") + "key=" + encodeURIComponent(cfg.k);
-    const ctl = new AbortController(); const to = setTimeout(function () { ctl.abort(); }, 30000);
-    let res;
-    try { res = await fetch(url, { cache: "no-store", signal: ctl.signal }); } finally { clearTimeout(to); }
-    const text = await res.text();
-    let json;
-    try { json = JSON.parse(text); } catch (e) { throw { code: "html" }; }
-    if (json.error === "forbidden") { throw { code: "forbidden" }; }
-    if (json.error) { throw { code: "server", message: json.message }; }
-    const model = modelFromSnapshot(json);
-    setData(model); DATA.savedAt = "";
-    store(CACHE_KEY, JSON.stringify({ savedAt: new Date().toISOString().slice(0, 16).replace("T", " "), json: json }));
-    setMsg(null, ""); $("setup").hidden = true;
+    const cached = readCache(), items = [], live = {}, problems = [];
+    let needSetup = false;
+    const results = await Promise.all(cfg.sources.map(function (src) {
+      const old = cached.filter(function (x) { return x.n === src.n; })[0];
+      return fetchSource(src, old ? old.json : null).then(function (json) { return { src: src, json: json }; }, function (e) { return { src: src, err: e }; });
+    }));
+    const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+    results.forEach(function (r) {
+      if (r.json) { items.push({ n: r.src.n, json: r.json, savedAt: stamp }); live[r.src.n] = true; return; }
+      const code = (r.err && r.err.code) || (r.err && r.err.name) || "error";
+      const why = code === "server" ? "The sheet reported an error" + (r.err.message ? ": " + r.err.message : ".") : (WHY[code] || "Could not load data (" + code + ").");
+      problems.push((cfg.sources.length > 1 ? r.src.n + ": " : "") + why);
+      if (code === "link" || code === "forbidden" || code === "html") { needSetup = true; }
+      const old = cached.filter(function (x) { return x.n === r.src.n; })[0];
+      if (old) { items.push(old); }
+    });
+    if (items.length) {
+      store(CACHE_KEY, JSON.stringify({ items: items }));
+      setData(buildModels(items, live));
+    }
+    setMsg(null, "");
+    if (problems.length) { setMsg(DATA.scooters.length ? "note" : "err", problems.join(" ") + (DATA.scooters.length ? " Showing the saved copy where needed." : "")); }
+    if (needSetup) { renderSetup(); $("setup").hidden = false; } else if (!problems.length) { $("setup").hidden = true; }
     renderFresh(); renderFoot(); renderRecents();
-    if (currentVid != null && !$("result").hidden && $("result").querySelector(".hero")) { const cur = DATA.byVid.get(String(currentVid)); if (cur) { showScooter(cur, true); } }
+    if (currentKey != null && !$("result").hidden && $("result").querySelector(".hero")) {
+      const cur = DATA.scooters.filter(function (s) { return s.pkey === currentKey; })[0];
+      if (cur) { showScooter(cur, true); }
+    }
   } catch (e) {
-    const code = (e && e.code) || (e && e.name) || "error";
-    const why = {
-      link: "The data link must start with https://script.google.com/.",
-      forbidden: "The key is not accepted. Check it in the sheet (menu Scooter km, Show link and key).",
-      html: "The link did not return data. In Apps Script, deploy the web app with access set to Anyone, then paste the new link.",
-      server: "The sheet reported an error" + (e && e.message ? ": " + e.message : "."),
-      format: "The sheet returned data this page cannot read. Update the script in the sheet.",
-      AbortError: "The sheet took too long to answer.",
-      TypeError: "No connection to the sheet right now."
-    }[code] || "Could not load data (" + code + ").";
     renderFresh();
-    setMsg(DATA.scooters.length ? "note" : "err", why + (DATA.scooters.length ? " Showing the saved copy." : ""));
-    if (code === "link" || code === "forbidden" || code === "html") { $("setup").hidden = false; }
+    setMsg("err", "Could not load data (" + ((e && (e.code || e.name)) || "error") + ").");
   } finally { loading = false; setBusy(false); }
 }
 
+/* settings: one row per city */
+let draft = [];
+function renderSetup() {
+  draft = cfg.sources.map(function (s) { return { n: s.n, u: s.u, k: s.k, keep: true }; });
+  if (!draft.length) { draft.push({ n: "", u: "", k: "", keep: false }); }
+  drawRows();
+}
+function drawRows() {
+  const box = $("srcList"); box.textContent = "";
+  draft.forEach(function (d, i) {
+    const row = el("div", "srcrow");
+    function field(label, type, value, ph, onInput) {
+      const w = el("div"); const l = el("label", "lab", label); const id = "src" + i + label.replace(/\W/g, "");
+      l.setAttribute("for", id); const inp = document.createElement("input");
+      inp.type = type; inp.id = id; inp.value = value; inp.className = "small"; inp.placeholder = ph || "";
+      inp.setAttribute("autocomplete", "off"); inp.setAttribute("autocapitalize", "off"); inp.spellcheck = false;
+      inp.addEventListener("input", function () { onInput(inp.value); });
+      w.appendChild(l); w.appendChild(inp); row.appendChild(w);
+    }
+    field("City name", "text", d.n, "Hannover", function (v) { d.n = v; });
+    field("Data link", "text", d.u, "https://script.google.com/macros/s/.../exec", function (v) { d.u = v; });
+    field("Key", "password", d.keep ? "" : d.k, d.keep ? "saved, leave empty to keep" : "", function (v) { if (v) { d.k = v; d.keep = false; } });
+    if (draft.length > 1) {
+      const rm = el("button", "btn ghost", "Remove this city"); rm.type = "button";
+      rm.addEventListener("click", function () { draft.splice(i, 1); drawRows(); });
+      row.appendChild(rm);
+    }
+    box.appendChild(row);
+  });
+}
 $("settingsBtn").addEventListener("click", function () {
   const open = $("setup").hidden;
   $("setup").hidden = !open;
-  if (open) { $("cfgUrl").value = cfg ? cfg.u : ""; $("cfgKey").value = ""; $("cfgUrl").focus(); }
+  if (open) { renderSetup(); }
 });
+$("cfgAdd").addEventListener("click", function () { draft.push({ n: "", u: "", k: "", keep: false }); drawRows(); });
 $("cfgSave").addEventListener("click", function () {
-  const u = $("cfgUrl").value.trim(), k = $("cfgKey").value.trim() || (cfg ? cfg.k : "");
-  if (!u || !k) { setMsg("note", "Enter both the data link and the key."); return; }
-  cfg = { u: u, k: k }; store(CFG_KEY, JSON.stringify(cfg)); $("cfgKey").value = "";
-  loadData();
-});
-$("cfgClear").addEventListener("click", function () {
-  cfg = null; store(CFG_KEY, null); store(CACHE_KEY, null);
-  $("cfgUrl").value = ""; $("cfgKey").value = "";
-  setMsg("note", "Data settings removed from this phone.");
+  const out = [];
+  for (let i = 0; i < draft.length; i++) {
+    const d = draft[i], n = d.n.trim(), u = d.u.trim(), k = d.k.trim();
+    if (!n && !u && !k) { continue; }
+    if (!n || !u || !k) { setMsg("note", "Each city needs a name, a data link and a key."); return; }
+    if (out.some(function (o) { return o.n.toLowerCase() === n.toLowerCase(); })) { setMsg("note", "Two cities have the same name. Use different names."); return; }
+    out.push({ n: n, u: u, k: k });
+  }
+  if (!out.length) { cfg = { sources: [] }; saveCfg(); store(CACHE_KEY, null); setMsg("note", "Data settings removed from this phone."); return; }
+  cfg = { sources: out }; saveCfg(); setMsg(null, ""); loadData(false);
 });
 
 $("f").addEventListener("submit", function (ev) { ev.preventDefault(); const v = $("q").value; if (v.trim()) { runQuery(v); } });
@@ -10737,16 +10844,11 @@ $("f").addEventListener("submit", function (ev) { ev.preventDefault(); const v =
 cfg = readCfg();
 takeCfgFromAddress();
 (function () {
-  const raw = fetchStore(CACHE_KEY);
-  if (raw) {
-    try {
-      const c = JSON.parse(raw);
-      const model = modelFromSnapshot(c.json); model.source = "saved";
-      setData(model); DATA.savedAt = c.savedAt || "";
-    } catch (e) { /* ignore a damaged copy */ }
-  }
+  const items = readCache();
+  if (items.length && cfg.sources.length) { try { setData(buildModels(items, {})); } catch (e) { /* ignore a damaged copy */ } }
   renderFresh(); renderFoot(); renderRecents();
 })();
+window.addEventListener("hashchange", function () { takeCfgFromAddress(); loadData(false); });   // link opened while the page is already open
 loadData(false);
 // Keep the numbers fresh while the page is open: every 5 minutes, and when the phone comes back to this page.
 let lastLoad = Date.now();
